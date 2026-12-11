@@ -1,0 +1,6 @@
+# Build tools of the release and packaging jobs (wheels only, hashes required).
+# Compile: uv pip compile tools/ci/release.in --universal --python-version 3.10 --generate-hashes --no-header -o tools/ci/release.txt
+maturin==1.16.0
+ziglang==0.17.1
+twine==7.0.0
+auditwheel==6.8.2 ; sys_platform == "linux"

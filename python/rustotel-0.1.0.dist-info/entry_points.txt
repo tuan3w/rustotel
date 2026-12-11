@@ -1,0 +1,5 @@
+[opentelemetry_configurator]
+rustotel = rustotel.configurator:RustotelConfigurator
+
+[opentelemetry_tracer_provider]
+rustotel = rustotel._install:tracer_provider_factory

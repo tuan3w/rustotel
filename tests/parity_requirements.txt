@@ -1,0 +1,15 @@
+# Test environment of tests/parity: the ASGI environment plus the other instrumentations it compares
+# against the stock SDK. The OpenTelemetry packages are the releases rustotel is ported from.
+-r asgi_requirements.txt
+opentelemetry-instrumentation-dbapi==0.66b3
+opentelemetry-instrumentation-httpx==0.66b3
+opentelemetry-instrumentation-redis==0.66b3
+opentelemetry-instrumentation-requests==0.66b3
+opentelemetry-instrumentation-sqlalchemy==0.66b3
+opentelemetry-instrumentation-sqlite3==0.66b3
+opentelemetry-instrumentation-urllib==0.66b3
+opentelemetry-instrumentation-urllib3==0.66b3
+fakeredis==2.37.0
+redis==6.4.0
+sqlalchemy==2.0.51
+urllib3==2.7.0

@@ -1,0 +1,558 @@
+name: Release
+
+# Tag `vX.Y.Z` on main -> verify -> build wheels and sdist from source -> check, smoke-test -> attest
+# -> publish to PyPI -> draft GitHub release.
+# Run manually (workflow_dispatch, a rehearsal) it runs everything up to and including `attest` and
+# uploads the artifacts, and NEVER publishes: `publish` and `github-release` only run for a pushed tag.
+# Operator guide: RELEASING.md. The `verify` job catches mistakes; it is not an authorization
+# boundary (whoever can push a tag can edit this file): the rulesets and the approval of the `pypi`
+# environment are.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: "Rehearsal: build, check and attest, never publish (the only supported value)"
+        type: boolean
+        default: true
+
+permissions: {}
+
+# One group per ref, never cancelling: a junk tag cannot cancel a pending real release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Deliberate, reviewed compiler version. Keep in step with ci.yml.
+  RUST_TOOLCHAIN: "1.99.1"
+  CARGO_CYCLONEDX_VERSION: "0.5.10"
+  CARGO_CYCLONEDX_SHA256: "2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f"
+  # The platform tags of the wheels; tools/check_dist.py fails the release on any other set.
+  TAG_LINUX_X86_64: "manylinux2014_x86_64.manylinux_2_17_x86_64"
+  TAG_LINUX_AARCH64: "manylinux2014_aarch64.manylinux_2_17_aarch64"
+  TAG_MACOS_ARM64: "macosx_11_0_arm64"
+
+jobs:
+  verify:
+    name: verify the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # `gh run list` for the CI and Audit results
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: rehearsal must stay a rehearsal
+        if: github.event_name == 'workflow_dispatch' && !inputs.rehearsal
+        run: |
+          echo "::error::publishing from workflow_dispatch is not supported: push a tag (RELEASING.md)"
+          exit 1
+      - name: tag, version, main, signature, CI and Audit freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAGGER_EMAILS: ${{ vars.RELEASE_TAGGER_EMAILS }}
+          ALLOW_UNSIGNED_TAG: ${{ vars.ALLOW_UNSIGNED_TAG }}
+          ALLOW_STALE_AUDIT: ${{ vars.ALLOW_STALE_AUDIT }}
+        run: tools/ci/verify_release.sh
+      - name: CHANGELOG.md has a section for this version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          python3 tools/ci/changelog_section.py "$version" > /dev/null
+
+  sdist:
+    name: build the sdist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: verify
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the build tools (versions and hashes pinned in tools/ci/release.txt, wheels only)
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+      - name: THIRD-PARTY-NOTICES matches the locked dependencies
+        run: |
+          cargo fetch --locked
+          python tools/gen_notices.py --check
+      - name: build the sdist
+        run: maturin sdist --out dist
+      - id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<SUMS_EOF"
+            (cd dist && sha256sum -- *.tar.gz)
+            echo "SUMS_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-sdist
+          path: dist/*
+          if-no-files-found: error
+
+  wheel-linux-x86_64:
+    name: build the wheel (manylinux2014 x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: verify
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-unknown-linux-gnu
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the build tools (versions and hashes pinned in tools/ci/release.txt, wheels only)
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+      - name: build the wheel
+        run: tools/ci/build_wheel.sh x86_64-unknown-linux-gnu dist
+      - name: the wheel needs glibc 2.17 at most (auditwheel)
+        run: |
+          auditwheel show dist/*.whl | tee "$RUNNER_TEMP/auditwheel.txt"
+          grep -qx '"manylinux_2_17_x86_64".' "$RUNNER_TEMP/auditwheel.txt"
+      - id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<SUMS_EOF"
+            (cd dist && sha256sum -- *.whl)
+            echo "SUMS_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-wheel-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  wheel-linux-aarch64:
+    # Cross-built on an x86_64 runner (zig as the linker against glibc 2.17): no emulation, no container.
+    # The result is run by smoke-linux-aarch64 on a native arm64 runner.
+    name: build the wheel (manylinux2014 aarch64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: verify
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-unknown-linux-gnu
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the build tools (versions and hashes pinned in tools/ci/release.txt, wheels only)
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+      - name: build the wheel
+        run: tools/ci/build_wheel.sh aarch64-unknown-linux-gnu dist
+      - name: the wheel needs glibc 2.17 at most (auditwheel)
+        run: |
+          auditwheel show dist/*.whl | tee "$RUNNER_TEMP/auditwheel.txt"
+          grep -qx '"manylinux_2_17_aarch64".' "$RUNNER_TEMP/auditwheel.txt"
+      - id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<SUMS_EOF"
+            (cd dist && sha256sum -- *.whl)
+            echo "SUMS_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-wheel-linux-aarch64
+          path: dist/*
+          if-no-files-found: error
+
+  wheel-macos-arm64:
+    name: build the wheel (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 30
+    needs: verify
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-darwin
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the build tools (versions and hashes pinned in tools/ci/release.txt, wheels only)
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+      - name: build the wheel
+        run: tools/ci/build_wheel.sh aarch64-apple-darwin dist
+      - id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<SUMS_EOF"
+            (cd dist && shasum -a 256 -- *.whl)
+            echo "SUMS_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-wheel-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  assemble:
+    name: check the set, SBOM, checksums
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [sdist, wheel-linux-x86_64, wheel-linux-aarch64, wheel-macos-arm64]
+    permissions:
+      contents: read
+    outputs:
+      dist_sums: ${{ steps.sums.outputs.dist_sums }}
+      meta_sums: ${{ steps.sums.outputs.meta_sums }}
+      version: ${{ steps.sums.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the build tools (versions and hashes pinned in tools/ci/release.txt, wheels only)
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-*
+          path: parts/
+          digest-mismatch: error
+      - name: the files are the files the build jobs produced
+        env:
+          SDIST_SUMS: ${{ needs.sdist.outputs.sums }}
+          X86_SUMS: ${{ needs.wheel-linux-x86_64.outputs.sums }}
+          ARM_SUMS: ${{ needs.wheel-linux-aarch64.outputs.sums }}
+          MAC_SUMS: ${{ needs.wheel-macos-arm64.outputs.sums }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          find parts -type f -exec mv -t dist {} +
+          printf '%s\n%s\n%s\n%s\n' "$SDIST_SUMS" "$X86_SUMS" "$ARM_SUMS" "$MAC_SUMS" > "$RUNNER_TEMP/parts.sums"
+          (cd dist && sha256sum -c "$RUNNER_TEMP/parts.sums")
+          [ "$(find dist -type f | wc -l)" -eq 4 ]
+      - name: the version the release carries
+        id: version
+        run: |
+          version="$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: assert the dist contents (exactly the sdist and three wheels, one binary each, no builder path)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python tools/check_dist.py dist --version "$VERSION" \
+            --wheel-platform "$TAG_LINUX_X86_64" \
+            --wheel-platform "$TAG_LINUX_AARCH64" \
+            --wheel-platform "$TAG_MACOS_ARM64" \
+            --forbid /home/runner --forbid /Users/runner
+      - name: twine check
+        run: twine check --strict dist/*
+      - name: install cargo-cyclonedx (pinned release, checksum verified)
+        run: |
+          set -euo pipefail
+          archive="cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-${CARGO_CYCLONEDX_VERSION}/$archive"
+          echo "${CARGO_CYCLONEDX_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" --strip-components=1 --wildcards '*/cargo-cyclonedx'
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: SBOM (CycloneDX 1.5), SHA256SUMS, and the digests the later jobs re-check
+        id: sums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir release-meta
+          cargo cyclonedx --manifest-path crates/rustotel-py/Cargo.toml --format json --spec-version 1.5 --override-filename rustotel-py
+          git diff --exit-code -- Cargo.lock
+          mv crates/rustotel-py/rustotel-py.json release-meta/rustotel.cdx.json
+          (cd dist && sha256sum -- *.whl *.tar.gz) > "$RUNNER_TEMP/dist.sums"
+          (cd release-meta && sha256sum -- *.cdx.json) > "$RUNNER_TEMP/sbom.sums"
+          cat "$RUNNER_TEMP/dist.sums" "$RUNNER_TEMP/sbom.sums" > release-meta/SHA256SUMS
+          (cd release-meta && sha256sum -- SHA256SUMS) >> "$RUNNER_TEMP/sbom.sums"
+          cat release-meta/SHA256SUMS
+          {
+            echo "version=$VERSION"
+            echo "dist_sums<<SUMS_EOF"
+            cat "$RUNNER_TEMP/dist.sums"
+            echo "SUMS_EOF"
+            echo "meta_sums<<SUMS_EOF"
+            cat "$RUNNER_TEMP/sbom.sums"
+            echo "SUMS_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-meta
+          path: release-meta/*
+          if-no-files-found: error
+
+  smoke:
+    # The wheel of each platform, installed into a clean venv that holds only the hash-pinned smoke
+    # environment (tools/ci/smoke.txt), on a runner of that platform and on every supported Python.
+    name: smoke test (${{ matrix.name }}, python ${{ matrix.python }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    needs: assemble
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - runner: ubuntu-24.04
+            name: linux x86_64
+            wheel: "*-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+          - runner: ubuntu-24.04-arm
+            name: linux aarch64
+            wheel: "*-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+          - runner: macos-15
+            name: macOS arm64
+            wheel: "*-macosx_11_0_arm64.whl"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+          digest-mismatch: error
+      - name: the downloaded files are the files the assemble job checked
+        env:
+          DIST_SUMS: ${{ needs.assemble.outputs.dist_sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIST_SUMS" > "$RUNNER_TEMP/dist.sums"
+          (cd dist && shasum -a 256 -c "$RUNNER_TEMP/dist.sums")
+      - name: clean venv with the pinned smoke environment and this platform's wheel, nothing else
+        env:
+          WHEEL: ${{ matrix.wheel }}
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/pip" install --only-binary=:all: --require-hashes --no-deps -r tools/ci/smoke.txt
+          wheels=()
+          while IFS= read -r wheel; do wheels+=("$wheel"); done < <(find dist -maxdepth 1 -name "$WHEEL")
+          [ "${#wheels[@]}" -eq 1 ] || { echo "::error::expected one wheel matching $WHEEL, found ${#wheels[@]}"; exit 1; }
+          "$RUNNER_TEMP/smoke/bin/pip" install --no-deps "${wheels[0]}"
+          "$RUNNER_TEMP/smoke/bin/pip" check
+      - name: smoke test (from outside the checkout)
+        env:
+          VERSION: ${{ needs.assemble.outputs.version }}
+        run: |
+          "$RUNNER_TEMP/smoke/bin/python" tools/smoke_wheel.py --version "$VERSION"
+
+  attest:
+    name: build provenance attestation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [assemble, smoke]
+    permissions:
+      contents: read
+      id-token: write # Sigstore signing certificate for the attestation
+      attestations: write # store the provenance attestation on the repository
+    steps:
+      - name: download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+          digest-mismatch: error
+      - name: download release metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-meta
+          path: release-meta/
+          digest-mismatch: error
+      - name: the files are the files the assemble job produced
+        env:
+          DIST_SUMS: ${{ needs.assemble.outputs.dist_sums }}
+          META_SUMS: ${{ needs.assemble.outputs.meta_sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIST_SUMS" > "$RUNNER_TEMP/dist.sums"
+          printf '%s\n' "$META_SUMS" > "$RUNNER_TEMP/meta.sums"
+          (cd dist && sha256sum -c "$RUNNER_TEMP/dist.sums")
+          (cd release-meta && sha256sum -c "$RUNNER_TEMP/meta.sums")
+          [ "$(find dist -type f | wc -l)" -eq "$(wc -l < "$RUNNER_TEMP/dist.sums")" ]
+          [ "$(find release-meta -type f | wc -l)" -eq "$(wc -l < "$RUNNER_TEMP/meta.sums")" ]
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*
+            release-meta/*
+
+  publish:
+    name: publish to PyPI
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [verify, assemble, attest]
+    environment: pypi
+    permissions:
+      contents: read # checkout, to re-run tools/check_dist.py
+      attestations: read # gh attestation verify
+      id-token: write # exchanged for a short-lived PyPI token; only this job and `attest` may mint OIDC tokens
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+          digest-mismatch: error
+      - name: the files are the files the assemble job checked
+        env:
+          DIST_SUMS: ${{ needs.assemble.outputs.dist_sums }}
+          VERSION: ${{ needs.assemble.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIST_SUMS" > "$RUNNER_TEMP/dist.sums"
+          (cd dist && sha256sum -c "$RUNNER_TEMP/dist.sums")
+          [ "$(find dist -type f | wc -l)" -eq 4 ]
+          python3 tools/check_dist.py dist --version "$VERSION" \
+            --wheel-platform "$TAG_LINUX_X86_64" \
+            --wheel-platform "$TAG_LINUX_AARCH64" \
+            --wheel-platform "$TAG_MACOS_ARM64" \
+            --forbid /home/runner --forbid /Users/runner
+      - name: the files carry a provenance attestation from this workflow, this tag and this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for file in dist/*; do
+            gh attestation verify "$file" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$TAG" \
+              --source-digest "$SHA" \
+              --deny-self-hosted-runners
+          done
+      # Which credential publishes is chosen by the repository VARIABLE `PYPI_PUBLISH_METHOD`, which only a
+      # repository admin can set (a pull request cannot change it). Unset or anything but `token`: the OIDC
+      # trusted publisher with PEP 740 attestations (RELEASING.md, "One-time setup"). `token`: the API token
+      # below, for as long as the trusted publisher is not registered on pypi.org. A token upload carries no
+      # PyPI-side attestations; the GitHub build provenance of the `attest` job is unaffected. The secret
+      # should live in the `pypi` ENVIRONMENT (reviewer and tag rule apply), not in the repository secrets.
+      - name: publish (OIDC trusted publisher, PEP 740 attestations)
+        if: vars.PYPI_PUBLISH_METHOD != 'token'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          attestations: true
+      - name: publish (API token)
+        if: vars.PYPI_PUBLISH_METHOD == 'token'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3 # zizmor: ignore[use-trusted-publishing] -- selected by the admin-only variable PYPI_PUBLISH_METHOD until the trusted publisher is registered (RELEASING.md)
+        with:
+          packages-dir: dist/
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          attestations: false
+
+  github-release:
+    name: draft GitHub release with checksums and SBOM
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [assemble, publish]
+    permissions:
+      contents: write # create the release for the tag; nothing else runs in this job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: assets/
+          digest-mismatch: error
+      - name: download release metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-meta
+          path: assets/
+          digest-mismatch: error
+      - name: the files are the files the assemble job checked
+        env:
+          DIST_SUMS: ${{ needs.assemble.outputs.dist_sums }}
+          META_SUMS: ${{ needs.assemble.outputs.meta_sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n%s\n' "$DIST_SUMS" "$META_SUMS" > "$RUNNER_TEMP/all.sums"
+          (cd assets && sha256sum -c "$RUNNER_TEMP/all.sums")
+          [ "$(find assets -type f | wc -l)" -eq "$(wc -l < "$RUNNER_TEMP/all.sums")" ]
+      - name: create the draft release (the notes are the CHANGELOG section of this version)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.assemble.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/changelog_section.py "$VERSION" > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+            --title "rustotel $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

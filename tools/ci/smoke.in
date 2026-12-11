@@ -1,0 +1,21 @@
+# Environment of tools/smoke_wheel.py: everything the wheel's extras and the smoke run need, nothing else.
+# Resolved for Python 3.10 (the oldest supported one: a superset of what 3.11-3.13 need); grpcio 1.67.1 has
+# no 3.14 wheel, so the smoke matrix stops at 3.13.
+# Compile: uv pip compile tools/ci/smoke.in --python-version 3.10 --generate-hashes --no-header -o tools/ci/smoke.txt
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-semantic-conventions==0.66b3
+opentelemetry-proto==1.45.3
+opentelemetry-distro==0.66b3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-instrumentation==0.66b3
+opentelemetry-instrumentation-asgi==0.66b3
+opentelemetry-instrumentation-fastapi==0.66b3
+opentelemetry-instrumentation-starlette==0.66b3
+opentelemetry-util-http==0.66b3
+grpcio==1.67.1
+grpcio-status==1.62.3
+googleapis-common-protos==1.75.0
+protobuf==6.33.6

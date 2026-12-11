@@ -1,0 +1,37 @@
+Part 2. Other material in the source tree
+
+RFC 7541 (HPACK: Header Compression for HTTP/2), Appendices A, B and C
+-----------------------------------------------------------------------
+Source: https://www.rfc-editor.org/rfc/rfc7541
+Used in: crates/rustotel-otlp/src/grpc/hpack/table.rs (the static table, Appendix A),
+crates/rustotel-otlp/src/grpc/huffman.rs (the Huffman code, Appendix B) and
+crates/rustotel-otlp/src/grpc/hpack/tests.rs (the example header blocks of Appendix C). The two
+tables were transcribed by script from the RFC text; no code of any HTTP/2 library was taken.
+
+RFC 7541 states: "Copyright (c) 2015 IETF Trust and the persons identified as the document
+authors. All rights reserved. [...] Code Components extracted from this document must include
+Simplified BSD License text as described in Section 4.e of the Trust Legal Provisions and are
+provided without warranty as described in the Simplified BSD License." The tables and vectors
+above are treated as Code Components, so the licence text follows.
+
+Copyright (c) 2015 IETF Trust and the persons identified as the document authors.  All rights
+reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions
+  and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this list of
+  conditions and the following disclaimer in the documentation and/or other materials provided
+  with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

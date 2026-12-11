@@ -1,0 +1,71 @@
+# Copyright The OpenTelemetry Authors
+# SPDX-License-Identifier: Apache-2.0
+# Portions derived from opentelemetry-python-contrib (Apache-2.0), modified: adapted to rustotel.
+
+from unittest import TestCase
+
+from asgi_conformance import target
+
+
+class TestASGIGetter(TestCase):
+    def test_get_none_empty_carrier(self):
+        getter = target.asgi.ASGIGetter()
+        carrier = {}
+        val = getter.get(carrier, "test")
+        self.assertIsNone(val)
+
+    def test_get_none_empty_headers(self):
+        getter = target.asgi.ASGIGetter()
+        carrier = {"headers": []}
+        val = getter.get(carrier, "test")
+        self.assertIsNone(val)
+
+    def test_get_(self):
+        getter = target.asgi.ASGIGetter()
+        carrier = {"headers": [(b"test-key", b"val")]}
+        expected_val = ["val"]
+        self.assertEqual(
+            getter.get(carrier, "Test-Key"),
+            expected_val,
+            "Should be case insensitive",
+        )
+        self.assertEqual(
+            getter.get(carrier, "test-key"),
+            expected_val,
+            "Should be case insensitive",
+        )
+        self.assertEqual(
+            getter.get(carrier, "TEST-KEY"),
+            expected_val,
+            "Should be case insensitive",
+        )
+
+    def test_keys_empty_carrier(self):
+        getter = target.asgi.ASGIGetter()
+        keys = getter.keys({})
+        self.assertEqual(keys, [])
+
+    def test_keys_empty_headers(self):
+        getter = target.asgi.ASGIGetter()
+        keys = getter.keys({"headers": []})
+        self.assertEqual(keys, [])
+
+    def test_keys(self):
+        getter = target.asgi.ASGIGetter()
+        carrier = {"headers": [(b"test-key", b"val")]}
+        expected_val = ["test-key"]
+        self.assertEqual(
+            getter.keys(carrier),
+            expected_val,
+            "Should be equal",
+        )
+
+    def test_non_utf8_headers(self):
+        getter = target.asgi.ASGIGetter()
+        carrier = {"headers": [(b"test-key", b"Moto Z\xb2")]}
+        expected_val = ["Moto Z²"]
+        self.assertEqual(
+            getter.get(carrier, "test-key"),
+            expected_val,
+            "Should be equal",
+        )

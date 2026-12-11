@@ -1,0 +1,74 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "rustotel"
+# One source of truth: `[workspace.package] version` in Cargo.toml. maturin reads it from there;
+# tests/binding/test_version.py and tools/check_dist.py fail when a copy disagrees.
+dynamic = ["version"]
+description = "The opentelemetry-python tracing pipeline in Rust (spans, sampling, batching, OTLP/gRPC and OTLP/HTTP export, ASGI/FastAPI/Starlette instrumentation) behind the standard opentelemetry-api"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"]
+authors = [{ name = "tuan3w" }]
+keywords = ["opentelemetry", "tracing", "otlp", "grpc", "asgi", "fastapi", "starlette", "rust"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: System :: Monitoring",
+    "Typing :: Typed",
+]
+# The port is of opentelemetry-python 1.45.3. `opentelemetry-sdk` and `opentelemetry-semantic-conventions`
+# each pin `opentelemetry-api` to one exact version, so the api/sdk pair can only be consistent. The
+# lower bound 1.45.2 is the first release with the fixes for GHSA-xcq7-p3pf-p88h (tracestate) and
+# GHSA-mf5v-w3w3-f6cg (traceparent); 1.45.3 differs from 1.45.2 only in version strings. The upper
+# bound is the next minor series because rustotel reaches private upstream names (`sdk.trace`,
+# `sdk._configuration`, `sdk.resources`, `instrumentation._semconv`). The `asgi` extra needs
+# semantic-conventions 0.66b3, which pins api 1.45.3.
+dependencies = [
+    "opentelemetry-api>=1.45.2,<1.46",
+    "opentelemetry-sdk>=1.45.2,<1.46",
+]
+
+[project.optional-dependencies]
+# The native ASGI/FastAPI/Starlette instrumentation imports helpers of the stock packages
+# (semantic-convention helpers, the version, the fallback middleware, private `_semconv`) and
+# reproduces exactly the 0.66b3 behaviour; contrib betas make no compatibility promise, so exact.
+asgi = [
+    "opentelemetry-instrumentation-asgi==0.66b3",
+    "opentelemetry-instrumentation-fastapi==0.66b3",
+    "opentelemetry-instrumentation-starlette==0.66b3",
+]
+
+[project.urls]
+Homepage = "https://github.com/tuan3w/rustotel"
+Repository = "https://github.com/tuan3w/rustotel"
+Issues = "https://github.com/tuan3w/rustotel/issues"
+Changelog = "https://github.com/tuan3w/rustotel/blob/main/CHANGELOG.md"
+
+[project.entry-points.opentelemetry_tracer_provider]
+rustotel = "rustotel._install:tracer_provider_factory"
+
+[project.entry-points.opentelemetry_configurator]
+rustotel = "rustotel.configurator:RustotelConfigurator"
+
+[tool.maturin]
+manifest-path = "crates/rustotel-py/Cargo.toml"
+python-source = "python"
+module-name = "rustotel._native"
+features = []
+strip = true
+# maturin would embed a CycloneDX file whose component ids are the absolute paths of the build
+# machine; the release publishes a separate SBOM (release.yml, job assemble) instead.
+sbom = { rust = false }

@@ -1,0 +1,12 @@
+Metadata-Version: 2.1
+Name: rustotel
+Version: 0.1.0
+Summary: Development shim of pyproject.toml so that PYTHONPATH=python finds the entry points (not shipped)
+License: Apache-2.0
+Requires-Python: >=3.10
+Requires-Dist: opentelemetry-api>=1.45.2,<1.46
+Requires-Dist: opentelemetry-sdk>=1.45.2,<1.46
+Provides-Extra: asgi
+Requires-Dist: opentelemetry-instrumentation-asgi==0.66b3; extra == "asgi"
+Requires-Dist: opentelemetry-instrumentation-fastapi==0.66b3; extra == "asgi"
+Requires-Dist: opentelemetry-instrumentation-starlette==0.66b3; extra == "asgi"

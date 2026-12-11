@@ -1,0 +1,13 @@
+[package]
+name = "rustotel-http"
+description = "Pure Rust HTTP semantic-convention logic of the opentelemetry-python ASGI/FastAPI/Starlette instrumentations (no dependencies)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

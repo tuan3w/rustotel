@@ -1,0 +1,319 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev, master]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # One place for the compiler version: `stable` floats, so a green build could not be reproduced.
+  # The workspace MSRV (`rust-version` in Cargo.toml) is lower; this is the toolchain the gates run on.
+  RUST_TOOLCHAIN: "1.99.1"
+  CARGO_TERM_COLOR: always
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  fmt:
+    name: cargo fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    name: cargo clippy -D warnings
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # the gzip/zlib tests decode with python's standard library; a runner without python3 must fail, not skip
+      RUSTOTEL_REQUIRE_PYTHON: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the interop test servers' dependencies
+        run: >-
+          python -m pip install --only-binary=:all:
+          grpcio==1.67.1 grpcio-status==1.62.3 googleapis-common-protos==1.75.0 h2==4.3.0
+          protobuf==6.33.6 opentelemetry-proto==1.45.3
+      - run: cargo test --locked --workspace
+
+  doc:
+    name: cargo doc -D warnings
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      RUSTDOCFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: cargo doc --no-deps --workspace --locked
+
+  python:
+    # tests/parity needs a FastAPI/uvicorn/instrumentation environment and runs outside CI; the ASGI
+    # instrumentation suites have their own job below.
+    name: python conformance and binding tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # also checks that every Rust port counted in CONFORMANCE.md is a test cargo lists
+      RUSTOTEL_CARGO_LIST: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the test dependencies
+        run: >-
+          python -m pip install --only-binary=:all:
+          opentelemetry-api==1.45.3 opentelemetry-sdk==1.45.3 opentelemetry-proto==1.45.3
+          opentelemetry-exporter-otlp-proto-common==1.45.3 opentelemetry-exporter-otlp-proto-http==1.45.3
+          opentelemetry-exporter-otlp-proto-grpc==1.45.3 opentelemetry-instrumentation==0.66b3
+          grpcio==1.67.1 grpcio-status==1.62.3 googleapis-common-protos==1.75.0 h2==4.3.0
+          protobuf==6.33.6 pytest==9.1.1
+      - name: build the native extension
+        run: |
+          cargo build --release --locked -p rustotel-py
+          cp target/release/lib_native.so python/rustotel/_native.abi3.so
+      - name: pytest tests/conformance tests/binding
+        run: PYTHONPATH=python python -m pytest tests/conformance tests/binding -q -p no:cacheprovider
+
+  python-asgi:
+    name: asgi instrumentation tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the test dependencies
+        run: >-
+          python -m pip install --only-binary=:all:
+          -r tests/asgi_requirements.txt
+      - name: build the native extension
+        run: |
+          cargo build --release --locked -p rustotel-py
+          cp target/release/lib_native.so python/rustotel/_native.abi3.so
+      - name: conformance of the stock instrumentation (the oracle of the ported tests)
+        run: RUSTOTEL_ASGI_TARGET=stock python -m pytest tests/asgi_conformance -q -p no:cacheprovider
+      - name: pytest tests/asgi_conformance tests/asgi_native
+        run: PYTHONPATH=python python -m pytest tests/asgi_conformance tests/asgi_native -q -p no:cacheprovider
+      - name: parity battery (stock against rustotel, spans and metrics)
+        working-directory: tests
+        env:
+          # the battery pins its subprocesses to cores 14-19 by default; a runner has fewer
+          ASGI_PARITY_CPUSET: ""
+        run: python -m pytest asgi_parity -q -p no:cacheprovider
+
+  parity:
+    # Stock SDK against rustotel, same scenarios, OTLP requests compared at a local sink: spans, batching,
+    # exporter behaviour, auto-instrumentation activation, real instrumentations (httpx, requests, urllib,
+    # sqlalchemy, redis, FastAPI).
+    name: parity (stock SDK against rustotel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the test dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r tests/parity_requirements.txt
+      - name: build the native extension
+        run: |
+          cargo build --release --locked -p rustotel-py
+          cp target/release/lib_native.so python/rustotel/_native.abi3.so
+      - name: pytest tests/parity
+        run: PYTHONPATH=python python -m pytest tests/parity -q -p no:cacheprovider
+
+  wheel:
+    # The same build, tools and checks as the release (tools/ci/build_wheel.sh, tools/check_dist.py), on every push.
+    name: wheel and sdist (manylinux2014 x86_64), content checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the build tools (versions and hashes pinned in tools/ci/release.txt)
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+      - name: THIRD-PARTY-NOTICES matches the locked dependencies
+        run: |
+          cargo fetch --locked
+          python tools/gen_notices.py --check
+      - name: build the wheel
+        run: tools/ci/build_wheel.sh x86_64-unknown-linux-gnu dist
+      - name: build the sdist
+        run: maturin sdist --out dist
+      - name: the wheel needs glibc 2.17 at most (auditwheel)
+        run: |
+          auditwheel show dist/*.whl | tee "$RUNNER_TEMP/auditwheel.txt"
+          grep -qx '"manylinux_2_17_x86_64".' "$RUNNER_TEMP/auditwheel.txt"
+      - name: assert the dist contents
+        run: |
+          version="$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          python tools/check_dist.py dist --version "$version" \
+            --wheel-platform manylinux2014_x86_64.manylinux_2_17_x86_64 \
+            --forbid "$GITHUB_WORKSPACE" --forbid "$HOME/.cargo" --forbid "$HOME/.rustup"
+      - name: twine check
+        run: twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-dist
+          path: dist/*
+          if-no-files-found: error
+
+  smoke:
+    name: smoke test of the wheel (python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: wheel
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-dist
+          path: dist/
+          digest-mismatch: error
+      - name: clean venv with the pinned smoke environment and the wheel, nothing else
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/pip" install --only-binary=:all: --require-hashes --no-deps -r tools/ci/smoke.txt
+          "$RUNNER_TEMP/smoke/bin/pip" install --no-deps dist/*.whl
+          "$RUNNER_TEMP/smoke/bin/pip" check
+      - name: smoke test (from outside the checkout)
+        run: |
+          # tomllib does not exist on Python 3.10: the version is the one `wheel` already checked against Cargo.toml
+          version="$(basename dist/*.whl | cut -d- -f2)"
+          "$RUNNER_TEMP/smoke/bin/python" tools/smoke_wheel.py --version "$version"
+
+  macos:
+    # Informational: the Rust suite has not been run on macOS before, so this job may be red on its first
+    # runs; it does not gate the release (continue-on-error). The macOS wheel is also smoke-tested by the
+    # release workflow. Steps must work in bash 3.2 (the macOS runners' /bin/bash): no mapfile, no
+    # "${empty[@]}" under set -u.
+    name: macOS arm64 (cargo test, wheel smoke test)
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      RUSTOTEL_REQUIRE_PYTHON: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1 (no version tags; the compiler is the input below)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install the interop test servers' dependencies
+        run: >-
+          python -m pip install --only-binary=:all:
+          grpcio==1.67.1 grpcio-status==1.62.3 googleapis-common-protos==1.75.0 h2==4.3.0
+          protobuf==6.33.6 opentelemetry-proto==1.45.3
+      - run: cargo test --locked --workspace
+      - name: build the wheel
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tools/ci/release.txt
+          tools/ci/build_wheel.sh aarch64-apple-darwin dist
+      - name: smoke test
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/pip" install --only-binary=:all: --require-hashes --no-deps -r tools/ci/smoke.txt
+          "$RUNNER_TEMP/smoke/bin/pip" install --no-deps dist/*.whl
+          version="$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          "$RUNNER_TEMP/smoke/bin/python" tools/smoke_wheel.py --version "$version"

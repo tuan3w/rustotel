@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["crates/rustotel-core", "crates/rustotel-http", "crates/rustotel-otlp", "crates/rustotel-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tuan3w/rustotel"
+rust-version = "1.83"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
+bare_urls = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+get_unwrap = "warn"
+mem_forget = "warn"
+exit = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"

@@ -1,0 +1,63 @@
+Copyright 2026 the rustotel authors
+
+This product is a Rust port of parts of the OpenTelemetry Python SDK and its OTLP
+exporters, and includes content derived from the following Apache-2.0 licensed works:
+
+  opentelemetry-python (https://github.com/open-telemetry/opentelemetry-python)
+  Copyright The OpenTelemetry Authors
+  Port source: tag v1.45.3 (commit 0d6a13758d15115f2768f981ee13cd52f1dc12bc).
+  The Rust modules under crates/ and the Python modules and tests that are derived from it
+  carry the header "Portions derived from opentelemetry-python (Apache-2.0), modified: ported
+  to Rust" (or "... modified: adapted to rustotel" for tests and benchmarks). This covers the
+  SDK trace pipeline, the OTLP/HTTP and OTLP/gRPC trace exporters (configuration, retry and
+  response handling) and the tests ported from them.
+
+  opentelemetry-python-contrib (https://github.com/open-telemetry/opentelemetry-python-contrib)
+  Copyright The OpenTelemetry Authors
+  Port source: tag v0.66b3 (commit 39c8e192ff768e5d6d09406ded6a9ba4b079f06c): the ASGI, FastAPI
+  and Starlette server instrumentations and the helpers of opentelemetry-util-http they use.
+  The Rust modules under crates/rustotel-http and crates/rustotel-py/src/asgi, the Python modules
+  under python/rustotel/instrumentation and the tests under tests/asgi_conformance carry the
+  header "Portions derived from opentelemetry-python-contrib (Apache-2.0), modified: ported to
+  Rust" (or "... modified: adapted to rustotel" for tests).
+
+  opentelemetry-proto (https://github.com/open-telemetry/opentelemetry-proto)
+  Copyright The OpenTelemetry Authors
+  Field numbers and message layout of the hand-written OTLP encoder, and the gRPC method name of
+  the trace service, come from tag v1.10.0 (commit ca839c51f706f5d53bfb46f06c3e90c3af3a52c6).
+
+None of the three repositories ships a NOTICE file at these commits.
+
+Material under other terms:
+
+  RFC 7541 (HPACK), Copyright (c) 2015 IETF Trust and the persons identified as the document
+  authors. The static table (Appendix A), the Huffman code (Appendix B) and the example header
+  blocks (Appendix C) are used in crates/rustotel-otlp/src/grpc/hpack and .../huffman.rs under
+  the Simplified BSD License that the RFC prescribes for code components; the licence text is in
+  THIRD-PARTY-NOTICES.
+
+  The Rust crates that the extension module is built from (pyo3 and its dependencies) are
+  listed with their licences in THIRD-PARTY-NOTICES.
+
+Read for reference, no code or text taken:
+
+  opentelemetry-rust (https://github.com/open-telemetry/opentelemetry-rust), commit
+  e6bc436866ae27de07bd976672abd3a25722809e: Rust API naming. It is not a dependency.
+
+  hyperium/h2 (commit 025dae27) and no-std-rs/micro-h2 (commit e433e421), both MIT OR
+  Apache-2.0: the split of the HTTP/2 connection into a state machine without I/O, and flow
+  control. porting/otlp.md records that no code was taken; the gRPC modules were compared
+  line by line with both repositories and only data fixed by RFC 7541 (the tables above and the
+  32-byte entry overhead) coincides.
+
+  grpc/grpc doc/PROTOCOL-HTTP2.md (commit cf61c7d6) and grpc-go (commit 973d5ac8, Apache-2.0,
+  internal/transport/http_util.go): the HTTP status to gRPC status code mapping and the header
+  handling of the gRPC client in crates/rustotel-otlp/src/grpc/client.rs follow them. No line
+  of grpc-go source text appears in the Rust files.
+
+Test-time only, not distributed with the package: the interop tests of rustotel-otlp
+(crates/rustotel-otlp/tests/grpc_interop/*.py) are our own scripts; they run against grpcio
+(Apache-2.0), python-h2 (MIT), protobuf (BSD-3-Clause) and opentelemetry-proto (Apache-2.0)
+installed from PyPI at test time.
+
+The full license text is in LICENSE (Apache License 2.0).
